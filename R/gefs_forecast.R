@@ -1,4 +1,6 @@
 source("R/adult_survival.R", local = TRUE)
+source("R/pupae_development.R", local = TRUE)
+source("R/us_boundary.R", local = TRUE)
 
 gefs_default_bounds <- c(west = -118, east = -93, south = 23, north = 35)
 
@@ -43,8 +45,10 @@ gefs_default_bounds <- c(west = -118, east = -93, south = 23, north = 35)
     file = .gefs_file_name(member, cycle, forecast_hour),
     lev_2_m_above_ground = "on",
     lev_10_m_above_ground = "on",
+    `lev_0-0.1_m_below_ground` = "on",
     lev_surface = "on",
     var_TMP = "on",
+    var_TSOIL = "on",
     var_TMAX = "on",
     var_TMIN = "on",
     var_UGRD = "on",
@@ -73,6 +77,13 @@ gefs_default_bounds <- c(west = -118, east = -93, south = 23, north = 35)
 .is_grib_file <- function(path) {
   file.exists(path) && file.info(path)$size > 100L &&
     identical(rawToChar(readBin(path, "raw", n = 4L)), "GRIB")
+}
+
+.has_gefs_soil_temperature <- function(path) {
+  if (!.is_grib_file(path)) return(FALSE)
+  layers <- try(terra::rast(path), silent = TRUE)
+  !inherits(layers, "try-error") &&
+    any(grepl("Soil temperature", names(layers), ignore.case = TRUE))
 }
 
 # Download one file to a temporary path, validate it, and move it into cache.
@@ -145,10 +156,11 @@ download_gefs_forecast <- function(
     sprintf("%s_f%03d.grib2", requests$member, requests$forecast_hour)
   )
 
-  # Reuse valid cached files; only missing or invalid files reach NOMADS.
+  # Reuse cache entries only when they contain the requested soil field.
   for (index in seq_len(nrow(requests))) {
     destination <- requests$file[index]
-    if (!.is_grib_file(destination)) {
+    if (!.has_gefs_soil_temperature(destination)) {
+      if (.is_grib_file(destination)) unlink(destination)
       url <- .gefs_nomads_url(
         date, cycle, requests$member[index], requests$forecast_hour[index], bounds
       )
@@ -179,6 +191,12 @@ download_gefs_forecast <- function(
 .read_gefs_fields <- function(path) {
   data <- terra::rast(path)
   temperature <- .gefs_layer(data, "; Temperature \\[C\\]")
+  soil_temperature_kelvin <- .gefs_layer(data, "Soil temperature \\[C\\]")
+  soil_temperature_c <- if (is.null(soil_temperature_kelvin)) {
+    NULL
+  } else {
+    soil_temperature_kelvin - 273.15
+  }
   maximum_temperature <- .gefs_layer(data, "Maximum temperature")
   minimum_temperature <- .gefs_layer(data, "Minimum temperature")
   u_wind <- .gefs_layer(data, "u-component of wind") # east-west component of wind
@@ -199,6 +217,7 @@ download_gefs_forecast <- function(
   }
   list(
     temperature_mean_f = if (is.null(temperature)) NULL else temperature * 9 / 5 + 32,
+    temperature_soil_c = soil_temperature_c,
     temperature_max_f = if (is.null(maximum_temperature)) NULL else {
       maximum_temperature * 9 / 5 + 32
     },
@@ -234,7 +253,8 @@ download_gefs_forecast <- function(
 }
 
 # Combine each member's six-hour fields into daily member-level products.
-.daily_member_products <- function(member_manifest, timezone) {
+.daily_member_products <- function(member_manifest, timezone,
+                                   soil_temperature_offset_c = 0) {
   fields <- lapply(member_manifest$file, .read_gefs_fields)
   local_day <- as.Date(format(member_manifest$valid_time, tz = timezone))
   period_counts <- table(local_day)
@@ -303,6 +323,58 @@ download_gefs_forecast <- function(
   survival_variable <- paste0("survival_", forecast_day_count, "_day")
   products[[paste(survival_day, survival_variable, sep = "|")]] <-
     cumulative_survival
+
+  for (development_days in c(7L, 16L)) {
+    final_hour <- development_days * 24L
+    if (max(member_manifest$forecast_hour, na.rm = TRUE) < final_hour) next
+    forecast_hours <- seq.int(0L, final_hour, by = 6L)
+    rows <- match(forecast_hours, member_manifest$forecast_hour)
+    if (anyNA(rows)) {
+      stop("Pupal development requires complete six-hour temperatures through each requested horizon.",
+           call. = FALSE)
+    }
+    temperature_rasters <- lapply(fields[rows], `[[`, "temperature_soil_c")
+    if (any(vapply(temperature_rasters, is.null, logical(1)))) {
+      stop("Soil temperature rasters are missing for pupal development integration.",
+           call. = FALSE)
+    }
+    interval_days <- diff(forecast_hours) / 24
+    increments <- lapply(seq_along(interval_days), function(index) {
+      start_temperature <- temperature_rasters[[index]]
+      end_temperature <- temperature_rasters[[index + 1L]]
+      terra::lapp(c(start_temperature, end_temperature), function(start_c, end_c) {
+        start_degree_days <- pmax(start_c + soil_temperature_offset_c - 5, 0)
+        end_degree_days <- pmax(end_c + soil_temperature_offset_c - 5, 0)
+        start_rate <- pupal_development_rate(
+          start_c + soil_temperature_offset_c
+        )
+        end_rate <- pupal_development_rate(
+          end_c + soil_temperature_offset_c
+        )
+        c(
+          (start_rate + end_rate) / 2 * interval_days[index],
+          (start_degree_days + end_degree_days) / 2 * interval_days[index]
+        )
+      })
+    })
+    interval_products <- terra::rast(increments)
+    cumulative_development <- terra::app(interval_products[[seq.int(
+      1L, terra::nlyr(interval_products), by = 2L
+    )]], function(values) {
+      if (any(!is.finite(values))) NA_real_ else min(1, sum(values))
+    })
+    development_variable <- paste0("pupal_development_", development_days, "_day")
+    products[[paste(survival_day, development_variable, sep = "|")]] <-
+      cumulative_development
+    cumulative_degree_days <- terra::app(interval_products[[seq.int(
+      2L, terra::nlyr(interval_products), by = 2L
+    )]], function(values) {
+      if (any(!is.finite(values))) NA_real_ else sum(values)
+    })
+    degree_day_variable <- paste0("soil_degree_days_", development_days, "_day")
+    products[[paste(survival_day, degree_day_variable, sep = "|")]] <-
+      cumulative_degree_days
+  }
   products
 }
 
@@ -339,6 +411,8 @@ download_gefs_forecast <- function(
 #' @param thresholds Named thresholds for maximum temperature in degrees F,
 #'   daily precipitation in mm, and maximum wind in mph.
 #' @param output_directory Directory for member and ensemble GeoTIFF files.
+#' @param soil_temperature_offset_c Calibration offset applied to GEFS 0-0.1 m
+#'   soil temperature in degrees C.
 #' @return A data frame describing the ensemble products.
 process_gefs_forecast <- function(
     manifest,
@@ -348,7 +422,8 @@ process_gefs_forecast <- function(
       precipitation_mm = 25.4,
       wind_max_mph = 25
     ),
-    output_directory = NULL) {
+    output_directory = NULL,
+    soil_temperature_offset_c = 0) {
   # Validate the manifest and processing configuration before reading rasters.
   .require_gefs_packages("terra")
   required_columns <- c(
@@ -362,6 +437,12 @@ process_gefs_forecast <- function(
   }
   if (!timezone %in% OlsonNames()) {
     stop("`timezone` must be a recognized IANA timezone.", call. = FALSE)
+  }
+  if (!is.numeric(soil_temperature_offset_c) ||
+      length(soil_temperature_offset_c) != 1L ||
+      !is.finite(soil_temperature_offset_c)) {
+    stop("`soil_temperature_offset_c` must be a finite numeric scalar.",
+         call. = FALSE)
   }
   expected_thresholds <- c("temperature_max_f", "precipitation_mm", "wind_max_mph")
   if (!is.numeric(thresholds) || !all(expected_thresholds %in% names(thresholds))) {
@@ -385,7 +466,9 @@ process_gefs_forecast <- function(
   # member-level GeoTIFFs for later ensemble calculations.
   for (member in unique(manifest$member)) {
     member_manifest <- manifest[manifest$member == member, , drop = FALSE]
-    daily <- .daily_member_products(member_manifest, timezone)
+    daily <- .daily_member_products(
+      member_manifest, timezone, soil_temperature_offset_c
+    )
     for (key in names(daily)) {
       parts <- strsplit(key, "|", fixed = TRUE)[[1L]]
       destination <- file.path(
@@ -463,6 +546,12 @@ process_gefs_forecast <- function(
   if (grepl("^survival_[0-9]+_day$", variable)) {
     return(c("#fff7bc", "#fec44f", "#d95f0e", "#993404"))
   }
+  if (grepl("^pupal_development_[0-9]+_day$", variable)) {
+    return(c("#ffffcc", "#fd8d3c", "#800026"))
+  }
+  if (grepl("^soil_degree_days_[0-9]+_day$", variable)) {
+    return(c("#ffffd4", "#fe9929", "#cc4c02"))
+  }
   switch(
     variable,
     temperature_max_f = c("#313695", "#ffffbf", "#a50026"),
@@ -479,6 +568,14 @@ process_gefs_forecast <- function(
   if (grepl("^survival_[0-9]+_day$", variable)) {
     days <- sub("^survival_([0-9]+)_day$", "\\1", variable)
     return(paste0(days, "-day cumulative survival"))
+  }
+  if (grepl("^pupal_development_[0-9]+_day$", variable)) {
+    days <- sub("^pupal_development_([0-9]+)_day$", "\\1", variable)
+    return(paste0(days, "-day cumulative pupal development"))
+  }
+  if (grepl("^soil_degree_days_[0-9]+_day$", variable)) {
+    days <- sub("^soil_degree_days_([0-9]+)_day$", "\\1", variable)
+    return(paste0(days, "-day soil degree-days (base 5 C)"))
   }
   c(
     temperature_mean_f = "Mean temperature (F)",
@@ -504,9 +601,12 @@ create_gefs_map <- function(
     forecast_day = sort(unique(products$forecast_day))[1L],
     output_file = "output/gefs_forecast_map.html",
     selfcontained = FALSE,
-    smooth_factor = 1L) {
+  smooth_factor = 4L,
+  mapping_layers_directory = NULL) {
   # Select the median and threshold layers plus survival uncertainty bounds.
-  .require_gefs_packages(c("terra", "leaflet", "htmlwidgets"))
+  .require_gefs_packages(c(
+    "terra", "leaflet", "htmlwidgets", "rnaturalearth", "rnaturalearthdata"
+  ))
   forecast_day <- as.Date(forecast_day)
   if (length(smooth_factor) != 1L || !is.numeric(smooth_factor) ||
       !is.finite(smooth_factor) || smooth_factor < 1L ||
@@ -514,12 +614,14 @@ create_gefs_map <- function(
     stop("`smooth_factor` must be a positive integer.", call. = FALSE)
   }
   smooth_factor <- as.integer(smooth_factor)
+  us_boundary <- .us_boundary_sf()
   selected <- products[
     products$forecast_day == forecast_day &
       (products$statistic %in% c("median", "circular_mean") |
        startsWith(products$statistic, "probability_gt_") |
        startsWith(products$statistic, "probability_lt_") |
-      (grepl("^survival_[0-9]+_day$", products$variable) &
+            (grepl("^(survival|pupal_development|soil_degree_days)_[0-9]+_day$",
+              products$variable) &
         products$statistic %in% c("p10", "p90"))),
     , drop = FALSE
   ]
@@ -529,13 +631,20 @@ create_gefs_map <- function(
   map <- leaflet::leaflet(options = leaflet::leafletOptions(preferCanvas = TRUE))
   map <- leaflet::addProviderTiles(map, "Esri.WorldGrayCanvas", group = "Basemap")
   groups <- character(nrow(selected))
+  mapping_layer_rows <- list()
   # Convert each selected GeoTIFF to a Leaflet raster overlay with its legend.
   for (index in seq_len(nrow(selected))) {
     probability <- startsWith(selected$statistic[index], "probability_gt_") ||
       startsWith(selected$statistic[index], "probability_lt_")
     label <- .gefs_variable_label(selected$variable[index])
     is_survival <- grepl("^survival_[0-9]+_day$", selected$variable[index])
-    groups[index] <- if (is_survival) {
+    is_cumulative_development <- grepl(
+      "^pupal_development_[0-9]+_day$", selected$variable[index]
+    )
+    is_degree_days <- grepl(
+      "^soil_degree_days_[0-9]+_day$", selected$variable[index]
+    )
+    groups[index] <- if (is_survival || is_cumulative_development || is_degree_days) {
       statistic_label <- c(
         median = "Median", p10 = "10th percentile", p90 = "90th percentile"
       )[[selected$statistic[index]]]
@@ -549,14 +658,42 @@ create_gefs_map <- function(
     } else {
       paste0("Median: ", label)
     }
-    raster <- terra::rast(selected$file[index])
+    raster <- .mask_raster_to_us(
+      terra::rast(selected$file[index]), boundary = us_boundary
+    )
+    if (is_cumulative_development) {
+      raster <- terra::clamp(raster, lower = 0, upper = 1, values = TRUE)
+    }
+    if (!is.null(mapping_layers_directory)) {
+      dir.create(mapping_layers_directory, recursive = TRUE, showWarnings = FALSE)
+      layer_file <- file.path(
+        mapping_layers_directory,
+        sprintf("%s_%s_%s.tif", forecast_day, selected$variable[index],
+                gsub("\\.", "p", selected$statistic[index]))
+      )
+      terra::writeRaster(
+        raster, layer_file, overwrite = TRUE,
+        gdal = c("COMPRESS=DEFLATE", "PREDICTOR=3")
+      )
+      mapping_layer_rows[[index]] <- data.frame(
+        forecast_day = forecast_day,
+        variable = selected$variable[index],
+        statistic = selected$statistic[index],
+        layer = groups[index],
+        format = "GeoTIFF",
+        file = basename(layer_file),
+        stringsAsFactors = FALSE
+      )
+    }
     smooth_layer <- smooth_factor > 1L &&
       selected$variable[index] != "wind_direction"
     if (smooth_layer) {
       raster <- terra::disagg(raster, fact = smooth_factor, method = "bilinear")
     }
     values <- terra::values(raster, na.rm = TRUE)
-    domain <- if (probability) {
+    domain <- if (grepl("^pupal_development_[0-9]+_day$", selected$variable[index])) {
+      c(0, 1)
+    } else if (probability) {
       c(0, 100)
     } else if (is_survival) {
       survival_days <- as.integer(sub(
@@ -587,6 +724,19 @@ create_gefs_map <- function(
     options = leaflet::layersControlOptions(collapsed = FALSE)
   )
   if (length(groups) > 1L) map <- leaflet::hideGroup(map, groups[-1L])
+  if (length(mapping_layer_rows)) {
+    manifest_path <- file.path(
+      mapping_layers_directory, "mapping_layers_manifest.csv"
+    )
+    current_manifest <- do.call(rbind, mapping_layer_rows)
+    if (file.exists(manifest_path)) {
+      current_manifest <- rbind(
+        utils::read.csv(manifest_path, stringsAsFactors = FALSE),
+        current_manifest
+      )
+    }
+    utils::write.csv(current_manifest, manifest_path, row.names = FALSE)
+  }
   map <- leaflet::addControl(
     map,
     html = paste0(
@@ -699,6 +849,9 @@ create_gefs_point_charts <- function(
 #' @param output_directory Visualization output directory.
 #' @param members Ensemble members to download.
 #' @param forecast_hours Forecast lead hours to download.
+#' @param smooth_factor Integer upsampling factor used for continuous map layers.
+#' @param soil_temperature_offset_c Calibration offset applied to GEFS 0-0.1 m
+#'   soil temperature in degrees C.
 #' @return A list containing download and product manifests.
 create_gefs_release <- function(
     date = as.Date(format(Sys.time(), tz = "UTC")),
@@ -713,7 +866,9 @@ create_gefs_release <- function(
     data_directory = "data/gefs",
     output_directory = "output/gefs",
     members = c("gec00", sprintf("gep%02d", 1:30)),
-    forecast_hours = seq.int(0L, 384L, by = 6L)) {
+    forecast_hours = seq.int(0L, 384L, by = 6L),
+    smooth_factor = 4L,
+    soil_temperature_offset_c = 0) {
   # Stage 1: download or reuse the raw GEFS files for this model run.
   downloads <- download_gefs_forecast(
     date = date, cycle = cycle, members = members,
@@ -721,30 +876,56 @@ create_gefs_release <- function(
     output_directory = data_directory
   )
   run <- sprintf("%s_%02dz", format(as.Date(date), "%Y%m%d"), cycle)
+  base_stamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
+  run_stamp <- base_stamp
+  suffix <- 1L
+  while (file.exists(file.path(
+    output_directory, paste0("forecast_map_", run_stamp, ".html")
+  )) || dir.exists(file.path(output_directory, "mapping_layers", run_stamp)) ||
+  file.exists(file.path(
+    output_directory, "point_forecasts",
+    paste0("point_forecasts_", run_stamp, ".png")
+  ))) {
+    run_stamp <- paste0(base_stamp, "_", suffix)
+    suffix <- suffix + 1L
+  }
   # Stage 2: turn raw fields into daily member and ensemble GeoTIFF products.
   products <- process_gefs_forecast(
     downloads, timezone = timezone, thresholds = thresholds,
-    output_directory = file.path(data_directory, run, "products")
+    output_directory = file.path(data_directory, run, "products"),
+    soil_temperature_offset_c = soil_temperature_offset_c
   )
   product_days <- sort(unique(products$forecast_day))
-  map_directory <- file.path(output_directory, "daily_maps")
+  map_directory <- file.path(output_directory, "daily_maps", run_stamp)
+  mapping_layers_directory <- file.path(
+    output_directory, "mapping_layers", run_stamp
+  )
   # Stage 3: write one interactive map for every available forecast day.
   for (forecast_day in product_days) {
     map_day <- as.Date(forecast_day, origin = "1970-01-01")
     create_gefs_map(
       products, forecast_day = map_day,
-      output_file = file.path(map_directory, paste0(map_day, ".html"))
+      output_file = file.path(map_directory, paste0(map_day, ".html")),
+      smooth_factor = smooth_factor,
+      mapping_layers_directory = mapping_layers_directory
     )
   }
   first_map_day <- as.Date(product_days[1L], origin = "1970-01-01")
   # Also write a convenient first-day map at the top-level output path.
   create_gefs_map(
     products, forecast_day = first_map_day,
-    output_file = file.path(output_directory, "forecast_map.html")
+    output_file = file.path(
+      output_directory, paste0("forecast_map_", run_stamp, ".html")
+    ),
+    smooth_factor = smooth_factor
   )
   # Stage 4: write the multi-location point forecast chart.
   create_gefs_point_charts(
-    products, output_file = file.path(output_directory, "point_forecasts.png")
+    products,
+    output_file = file.path(
+      output_directory, "point_forecasts",
+      paste0("point_forecasts_", run_stamp, ".png")
+    )
   )
   invisible(list(downloads = downloads, products = products))
 }

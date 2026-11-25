@@ -1,3 +1,5 @@
+source("R/us_boundary.R", local = TRUE)
+
 forecast_layer_names <- c(
   temperature_6_10_day = "Temperature: 6–10 day",
   temperature_8_14_day = "Temperature: 8–14 day",
@@ -205,17 +207,25 @@ forecast_layer_names <- c(
 #'   forecast paths and optional 3-4 week and 30-90 day forecast paths.
 #' @param dispersal_polygon Optional path to a vector file (including KMZ/KML,
 #'   GeoJSON, GeoPackage, or shapefile) or an `sf` object.
+#' @param gefs_products Optional product manifest returned by
+#'   `process_gefs_forecast()`; adds cumulative pupal-development overlays.
+#' @param gefs_forecast_day Forecast day represented by the GEFS products.
 #' @param output_file Destination HTML file.
 #' @param selfcontained Whether to embed widget dependencies in the HTML file.
 #' @return The leaflet widget, invisibly.
 create_forecast_map <- function(
     kmz_files,
     dispersal_polygon = NULL,
+  gefs_products = NULL,
+  gefs_forecast_day = NULL,
     output_file = "output/forecast_map.html",
     selfcontained = TRUE) {
   kmz_files <- .validate_forecast_files(kmz_files)
 
-  required_packages <- c("sf", "leaflet", "htmlwidgets")
+  required_packages <- c(
+    "sf", "leaflet", "htmlwidgets", "rnaturalearth", "rnaturalearthdata",
+    if (!is.null(gefs_products)) "terra"
+  )
   unavailable <- required_packages[
     !vapply(required_packages, requireNamespace, quietly = TRUE, FUN.VALUE = logical(1))
   ]
@@ -224,6 +234,10 @@ create_forecast_map <- function(
   }
 
   forecast_layers <- lapply(kmz_files, .read_spatial_layers)
+  us_boundary <- .us_boundary_sf()
+  forecast_layers <- lapply(forecast_layers, function(layers) {
+    lapply(layers, .clip_sf_to_us, boundary = us_boundary)
+  })
   empty_forecasts <- names(forecast_layers)[!lengths(forecast_layers)]
   if (length(empty_forecasts)) {
     stop("No spatial features found in: ", paste(empty_forecasts, collapse = ", "),
@@ -231,7 +245,7 @@ create_forecast_map <- function(
   }
 
   map <- leaflet::leaflet(options = leaflet::leafletOptions(preferCanvas = TRUE))
-  map <- leaflet::addProviderTiles(map, "OpenStreetMap", group = "Basemap")
+  map <- leaflet::addProviderTiles(map, "Esri.WorldGrayCanvas", group = "Basemap")
 
   colors <- ifelse(
     startsWith(names(forecast_layers), "temperature_"), "#d73027", "#4575b4"
@@ -262,9 +276,75 @@ create_forecast_map <- function(
       stop("No spatial features found in the dispersal polygon.", call. = FALSE)
     }
     for (layer in polygon_layers) {
-      map <- .add_spatial_layer(map, layer, "Dispersal polygon", "#7b3294", TRUE)
+      clipped_layer <- .clip_sf_to_us(layer)
+      if (nrow(clipped_layer)) {
+        map <- .add_spatial_layer(
+          map, clipped_layer, "Dispersal polygon", "#7b3294", TRUE
+        )
+      }
     }
     overlay_groups <- c(overlay_groups, "Dispersal polygon")
+  }
+
+  gefs_groups <- character()
+  if (!is.null(gefs_products)) {
+    required_columns <- c("forecast_day", "variable", "statistic", "file")
+    if (!is.data.frame(gefs_products) ||
+        !all(required_columns %in% names(gefs_products))) {
+      stop("`gefs_products` must be a GEFS product manifest.", call. = FALSE)
+    }
+    pupal_products <- gefs_products[
+      grepl("^pupal_development_(7|16)_day$", gefs_products$variable) &
+        gefs_products$statistic %in% c("median", "p10", "p90"),
+      , drop = FALSE
+    ]
+    if (!nrow(pupal_products)) {
+      stop("`gefs_products` contains no 7- or 16-day pupal-development layers.",
+           call. = FALSE)
+    }
+    if (is.null(gefs_forecast_day)) {
+      gefs_forecast_day <- sort(unique(as.Date(pupal_products$forecast_day)))[1L]
+    } else {
+      gefs_forecast_day <- as.Date(gefs_forecast_day)
+    }
+    pupal_products <- pupal_products[
+      as.Date(pupal_products$forecast_day) == gefs_forecast_day,
+      , drop = FALSE
+    ]
+    if (!nrow(pupal_products)) {
+      stop("No GEFS development layers are available for ", gefs_forecast_day,
+           ".", call. = FALSE)
+    }
+    for (index in seq_len(nrow(pupal_products))) {
+      if (!file.exists(pupal_products$file[index])) {
+        stop("GEFS product not found: ", pupal_products$file[index], call. = FALSE)
+      }
+      days <- sub(
+        "^pupal_development_([0-9]+)_day$", "\\1", pupal_products$variable[index]
+      )
+      statistic_label <- c(
+        median = "Median", p10 = "10th percentile", p90 = "90th percentile"
+      )[[pupal_products$statistic[index]]]
+      group <- paste0(statistic_label, " ", days, "-day pupal development")
+      raster <- terra::rast(pupal_products$file[index])
+      raster <- terra::clamp(raster, lower = 0, upper = 1, values = TRUE)
+      values <- terra::values(raster, na.rm = TRUE)
+      domain <- c(0, 1)
+      palette <- leaflet::colorNumeric(
+        c("#ffffcc", "#fd8d3c", "#800026"), domain = domain,
+        na.color = "transparent"
+      )
+      map <- leaflet::addRasterImage(
+        map, raster, colors = palette, opacity = 0.7, group = group,
+        project = TRUE, method = "bilinear", maxBytes = 8 * 1024 * 1024
+      )
+      map <- leaflet::addLegend(
+        map, pal = palette, values = values, title = group,
+        group = group, position = "bottomright", opacity = 0.85
+      )
+      gefs_groups <- c(gefs_groups, group)
+    }
+    overlay_groups <- c(overlay_groups, gefs_groups)
   }
 
   map <- leaflet::addLayersControl(
@@ -279,6 +359,7 @@ create_forecast_map <- function(
   if (length(initially_hidden)) {
     map <- leaflet::hideGroup(map, unname(forecast_layer_names[initially_hidden]))
   }
+  if (length(gefs_groups)) map <- leaflet::hideGroup(map, gefs_groups)
 
   output_directory <- dirname(output_file)
   if (!dir.exists(output_directory)) {
