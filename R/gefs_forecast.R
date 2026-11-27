@@ -552,6 +552,9 @@ process_gefs_forecast <- function(
   if (grepl("^soil_degree_days_[0-9]+_day$", variable)) {
     return(c("#ffffd4", "#fe9929", "#cc4c02"))
   }
+  if (grepl("(^|_)(degree_days|development)_[0-9]+_day$", variable)) {
+    return(c("#edf8b1", "#7fcdbb", "#2c7fb8"))
+  }
   switch(
     variable,
     temperature_max_f = c("#313695", "#ffffbf", "#a50026"),
@@ -564,6 +567,10 @@ process_gefs_forecast <- function(
 }
 
 # Convert internal variable names into labels shown in maps and charts.
+.is_gefs_summary_variable <- function(variable) {
+  grepl("(^|_)(degree_days|development)_[0-9]+_day$", variable)
+}
+
 .gefs_variable_label <- function(variable) {
   if (grepl("^survival_[0-9]+_day$", variable)) {
     days <- sub("^survival_([0-9]+)_day$", "\\1", variable)
@@ -577,14 +584,16 @@ process_gefs_forecast <- function(
     days <- sub("^soil_degree_days_([0-9]+)_day$", "\\1", variable)
     return(paste0(days, "-day soil degree-days (base 5 C)"))
   }
-  c(
+  labels <- c(
     temperature_mean_f = "Mean temperature (F)",
     temperature_max_f = "Maximum temperature (F)",
     temperature_min_f = "Minimum temperature (F)",
     precipitation_mm = "Precipitation (mm)",
     wind_max_mph = "Maximum sustained wind (mph)",
     wind_direction = "Wind direction (degrees)"
-  )[[variable]]
+  )
+  if (variable %in% names(labels)) return(unname(labels[[variable]]))
+  gsub("_", " ", variable)
 }
 
 #' Create an interactive daily GEFS ensemble map
@@ -620,8 +629,8 @@ create_gefs_map <- function(
       (products$statistic %in% c("median", "circular_mean") |
        startsWith(products$statistic, "probability_gt_") |
        startsWith(products$statistic, "probability_lt_") |
-            (grepl("^(survival|pupal_development|soil_degree_days)_[0-9]+_day$",
-              products$variable) &
+            ((grepl("^survival_[0-9]+_day$", products$variable) |
+              .is_gefs_summary_variable(products$variable)) &
         products$statistic %in% c("p10", "p90"))),
     , drop = FALSE
   ]
@@ -644,7 +653,10 @@ create_gefs_map <- function(
     is_degree_days <- grepl(
       "^soil_degree_days_[0-9]+_day$", selected$variable[index]
     )
-    groups[index] <- if (is_survival || is_cumulative_development || is_degree_days) {
+    groups[index] <- if (is_survival || is_cumulative_development ||
+                         is_degree_days || .is_gefs_summary_variable(
+                           selected$variable[index]
+                         )) {
       statistic_label <- c(
         median = "Median", p10 = "10th percentile", p90 = "90th percentile"
       )[[selected$statistic[index]]]
@@ -664,7 +676,10 @@ create_gefs_map <- function(
     if (is_cumulative_development) {
       raster <- terra::clamp(raster, lower = 0, upper = 1, values = TRUE)
     }
-    if (!is.null(mapping_layers_directory)) {
+    is_summary_layer <- .is_gefs_summary_variable(
+      selected$variable[index]
+    ) && selected$statistic[index] %in% c("median", "p10", "p90")
+    if (!is.null(mapping_layers_directory) && is_summary_layer) {
       dir.create(mapping_layers_directory, recursive = TRUE, showWarnings = FALSE)
       layer_file <- file.path(
         mapping_layers_directory,

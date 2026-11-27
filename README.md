@@ -137,13 +137,18 @@ overwritten: `output/gefs/forecast_map_<timestamp>.html`,
 maps under `output/gefs/daily_maps/<timestamp>`. The chart covers Nogales,
 Douglas, El Paso, Santa Teresa, and Brownsville across available forecast days.
 
-Each release also writes the US-masked raster layers displayed on the maps as
-numeric, georeferenced GeoTIFFs in `output/gefs/mapping_layers/<timestamp>`.
-`mapping_layers_manifest.csv` lists each layer's forecast day, variable,
-statistic, display label, and filename. GeoTIFF is directly usable in ArcGIS;
-Google Earth Pro can open the GeoTIFF as an image overlay, while retaining the
-raster's georeferencing. The exported rasters remain in their native GEFS grid
-resolution rather than the upsampled display resolution.
+Each release writes only summary layers to
+`output/gefs/mapping_layers/<timestamp>`: soil degree-days, pupal development,
+each with median, 10th-percentile, and 90th-percentile rasters. Daily weather
+layers remain in the interactive map but are not copied into this export
+folder. `mapping_layers_manifest.csv` lists each exported layer's forecast day,
+variable, statistic, display label, and filename. The numeric, georeferenced
+GeoTIFFs are directly usable in ArcGIS; Google Earth Pro can open them as image
+overlays. Exports remain at native GEFS grid resolution rather than the
+upsampled display resolution. The export recognizes summary variable names
+ending in `_degree_days_<n>_day` or `_development_<n>_day`, so similarly named
+future summary products can be included without exporting weather fields. The
+current pipeline generates soil degree-day and pupal-development summaries.
 
 Pupal development uses a bounded sigmoid rate curve with 0 development/day at
 5 C, 0.17/day at 45 C, half-rate at 22.5 C, and approximately 0.14/day at 28 C.
