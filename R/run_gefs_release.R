@@ -17,6 +17,10 @@ cycle_value <- as.integer(Sys.getenv("GEFS_CYCLE", "0"))
 cat("Creating NOAA GEFS release for", date_value, sprintf("%02dZ\n", cycle_value))
 create_gefs_release(
   date = as.Date(date_value),
-  cycle = cycle_value
+  cycle = cycle_value,
+  external_layers = list(
+    "Dispersal area" = "C:\\Users\\Dalon.White\\OneDrive - USDA\\Desktop\\NWSD\\latest_spatial_files\\dispersal_area.gpkg",
+    "US cases" = list(data = "C:\\Users\\Dalon.White\\OneDrive - USDA\\Desktop\\NWSD\\latest_spatial_files\\us_cases.gpkg", popup_fields = "Status")
+  )
 )
 cat("GEFS release written to output/gefs\n")

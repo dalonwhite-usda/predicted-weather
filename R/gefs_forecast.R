@@ -596,6 +596,129 @@ process_gefs_forecast <- function(
   gsub("_", " ", variable)
 }
 
+# Add optional external vector layers without imposing an upstream data schema.
+.gefs_or_default <- function(value, default) {
+  if (is.null(value)) default else value
+}
+
+.add_external_gefs_layers <- function(map, external_layers, existing_groups) {
+  if (is.null(external_layers) || !length(external_layers)) {
+    return(list(map = map, groups = character(), hidden_groups = character()))
+  }
+  .require_gefs_packages(c("sf", "htmltools"))
+  if (!is.list(external_layers) || is.null(names(external_layers)) ||
+      anyNA(names(external_layers)) || any(!nzchar(names(external_layers))) ||
+      anyDuplicated(names(external_layers))) {
+    stop("`external_layers` must be a named list with unique, non-empty names.",
+         call. = FALSE)
+  }
+  if (any(names(external_layers) %in% existing_groups)) {
+    stop("External layer names must differ from forecast layer names.",
+         call. = FALSE)
+  }
+
+  groups <- names(external_layers)
+  hidden_groups <- character()
+  colors <- c("#c44536", "#087e8b", "#f0a202", "#3c6e71", "#7b2d26", "#5c8001")
+  for (index in seq_along(external_layers)) {
+    layer_name <- groups[index]
+    specification <- external_layers[[index]]
+    options <- list()
+    if (inherits(specification, "sf") ||
+        (is.character(specification) && length(specification) == 1L)) {
+      layer_data <- specification
+    } else if (is.list(specification) && !is.null(specification$data)) {
+      options <- specification
+      layer_data <- options$data
+    } else {
+      stop("Each external layer must be an sf object, a vector-file path, or a list with `data`.",
+           call. = FALSE)
+    }
+    if (is.character(layer_data) && length(layer_data) == 1L) {
+      if (!file.exists(layer_data)) {
+        stop("External layer file does not exist: ", layer_data, call. = FALSE)
+      }
+      layer_data <- tryCatch(
+        sf::st_read(layer_data, quiet = TRUE),
+        error = function(error) {
+          stop("Could not read external layer '", layer_name, "': ",
+               conditionMessage(error), call. = FALSE)
+        }
+      )
+    }
+    if (!inherits(layer_data, "sf")) {
+      stop("External layer '", layer_name, "' must resolve to an sf object.",
+           call. = FALSE)
+    }
+    if (is.na(sf::st_crs(layer_data))) {
+      stop("External layer '", layer_name, "' must have a defined CRS.",
+           call. = FALSE)
+    }
+    layer_data <- sf::st_transform(layer_data, 4326)
+    geometry_types <- unique(as.character(sf::st_geometry_type(
+      layer_data, by_geometry = TRUE
+    )))
+    if (!length(geometry_types) || any(grepl("GEOMETRYCOLLECTION", geometry_types))) {
+      stop("External layer '", layer_name, "' has unsupported geometry.",
+           call. = FALSE)
+    }
+
+    color <- .gefs_or_default(
+      options$color, colors[(index - 1L) %% length(colors) + 1L]
+    )
+    fill_color <- .gefs_or_default(options$fill_color, color)
+    popup_fields <- .gefs_or_default(
+      options$popup_fields, names(sf::st_drop_geometry(layer_data))
+    )
+    unknown_fields <- setdiff(popup_fields, names(sf::st_drop_geometry(layer_data)))
+    if (length(unknown_fields)) {
+      stop("Unknown popup field(s) for external layer '", layer_name, "': ",
+           paste(unknown_fields, collapse = ", "), call. = FALSE)
+    }
+    popup <- NULL
+    if (length(popup_fields)) {
+      attributes <- sf::st_drop_geometry(layer_data)[, popup_fields, drop = FALSE]
+      popup <- vapply(seq_len(nrow(attributes)), function(row) {
+        fields <- vapply(popup_fields, function(field) {
+          value <- as.character(attributes[[field]][row])
+          if (is.na(value)) value <- ""
+          paste0("<strong>", htmltools::htmlEscape(field), "</strong>: ",
+                 htmltools::htmlEscape(value))
+        }, character(1))
+        paste(fields, collapse = "<br>")
+      }, character(1))
+    }
+
+    common <- list(
+      map = map, data = layer_data, group = layer_name,
+      color = color, weight = .gefs_or_default(options$weight, 1),
+      opacity = .gefs_or_default(options$opacity, 1), popup = popup
+    )
+    if (all(grepl("^(MULTI)?POLYGON$", geometry_types))) {
+      map <- do.call(leaflet::addPolygons, c(common, list(
+        fillColor = fill_color,
+        fillOpacity = .gefs_or_default(options$fill_opacity, 0.3)
+      )))
+    } else if (all(grepl("^(MULTI)?LINESTRING$", geometry_types))) {
+      map <- do.call(leaflet::addPolylines, common)
+    } else if (all(grepl("^(MULTI)?POINT$", geometry_types))) {
+      map <- do.call(leaflet::addCircleMarkers, c(common, list(
+        radius = .gefs_or_default(options$radius, 5),
+        fillColor = fill_color,
+        fillOpacity = .gefs_or_default(options$fill_opacity, 0.8)
+      )))
+    } else {
+      stop("External layer '", layer_name,
+           "' must contain one geometry family: points, lines, or polygons.",
+           call. = FALSE)
+    }
+    if (!isTRUE(.gefs_or_default(options$show, FALSE))) {
+      hidden_groups <- c(hidden_groups, layer_name)
+    }
+  }
+  list(map = map, groups = groups, hidden_groups = hidden_groups)
+}
+
 #' Create an interactive daily GEFS ensemble map
 #'
 #' @param products A manifest returned by `process_gefs_forecast()`.
@@ -604,14 +727,17 @@ process_gefs_forecast <- function(
 #' @param selfcontained Whether to embed widget dependencies.
 #' @param smooth_factor Integer raster upsampling factor. Values greater than
 #'   one use bilinear interpolation for continuous layers.
+#' @param external_layers Optional named list of sf objects, vector-file paths,
+#'   or layer specifications with `data` plus optional style and popup fields.
 #' @return The Leaflet widget, invisibly.
 create_gefs_map <- function(
     products,
     forecast_day = sort(unique(products$forecast_day))[1L],
     output_file = "output/gefs_forecast_map.html",
     selfcontained = FALSE,
-  smooth_factor = 4L,
-  mapping_layers_directory = NULL) {
+    smooth_factor = 4L,
+    mapping_layers_directory = NULL,
+    external_layers = NULL) {
   # Select the median and threshold layers plus survival uncertainty bounds.
   .require_gefs_packages(c(
     "terra", "leaflet", "htmlwidgets", "rnaturalearth", "rnaturalearthdata"
@@ -734,11 +860,15 @@ create_gefs_map <- function(
       group = groups[index], position = "bottomright", opacity = 0.85
     )
   }
+  external <- .add_external_gefs_layers(map, external_layers, groups)
+  map <- external$map
+  overlay_groups <- c(groups, external$groups)
   map <- leaflet::addLayersControl(
-    map, baseGroups = "Basemap", overlayGroups = groups,
+    map, baseGroups = "Basemap", overlayGroups = overlay_groups,
     options = leaflet::layersControlOptions(collapsed = FALSE)
   )
-  if (length(groups) > 1L) map <- leaflet::hideGroup(map, groups[-1L])
+  hidden_groups <- c(groups[-1L], external$hidden_groups)
+  if (length(hidden_groups)) map <- leaflet::hideGroup(map, hidden_groups)
   if (length(mapping_layer_rows)) {
     manifest_path <- file.path(
       mapping_layers_directory, "mapping_layers_manifest.csv"
@@ -883,7 +1013,8 @@ create_gefs_release <- function(
     members = c("gec00", sprintf("gep%02d", 1:30)),
     forecast_hours = seq.int(0L, 384L, by = 6L),
     smooth_factor = 4L,
-    soil_temperature_offset_c = 0) {
+    soil_temperature_offset_c = 0,
+    external_layers = NULL) {
   # Stage 1: download or reuse the raw GEFS files for this model run.
   downloads <- download_gefs_forecast(
     date = date, cycle = cycle, members = members,
@@ -922,7 +1053,8 @@ create_gefs_release <- function(
       products, forecast_day = map_day,
       output_file = file.path(map_directory, paste0(map_day, ".html")),
       smooth_factor = smooth_factor,
-      mapping_layers_directory = mapping_layers_directory
+      mapping_layers_directory = mapping_layers_directory,
+      external_layers = external_layers
     )
   }
   first_map_day <- as.Date(product_days[1L], origin = "1970-01-01")
@@ -932,7 +1064,8 @@ create_gefs_release <- function(
     output_file = file.path(
       output_directory, paste0("forecast_map_", run_stamp, ".html")
     ),
-    smooth_factor = smooth_factor
+    smooth_factor = smooth_factor,
+    external_layers = external_layers
   )
   # Stage 4: write the multi-location point forecast chart.
   create_gefs_point_charts(

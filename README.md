@@ -150,6 +150,43 @@ ending in `_degree_days_<n>_day` or `_development_<n>_day`, so similarly named
 future summary products can be included without exporting weather fields. The
 current pipeline generates soil degree-day and pupal-development summaries.
 
+
+
+Optional externally processed vector data can be added to every GEFS daily map
+and the top-level first-day map by passing `external_layers` to
+`create_gefs_release()`. Supply a named list of `sf` objects or paths readable
+by `sf` (for example GeoJSON, GeoPackage, shapefile, KML, or KMZ). Layer names
+become the map controls; points, lines, and polygons are rendered automatically.
+For per-layer settings, use a list with `data` and optional `color`,
+`fill_color`, `fill_opacity`, `weight`, `opacity`, `radius`, `popup_fields`,
+and `show` (false by default). For example:
+
+```r
+external_layers <- list(
+  "Dispersal polygons" = "data/external/dispersal.geojson",
+  "US cases" = list(
+    data = "data/external/us_cases.gpkg",
+    popup_fields = c("date", "cases")
+  ),
+  "Mexico cases" = list(
+    data = "data/external/mexico_cases.geojson",
+    popup_fields = c("date", "cases"),
+    color = "#087e8b",
+    fill_color = "#087e8b"
+  )
+)
+
+create_gefs_release(external_layers = external_layers)
+```
+
+The upstream project can choose its own processing and file format as long as
+it supplies georeferenced vector data. External layers are not clipped to the
+US forecast mask, so Mexico features remain visible. `popup_fields` controls
+which attributes appear when a feature is clicked. The maps do not copy source
+files into the GEFS release output.
+
+
+
 Pupal development uses a bounded sigmoid rate curve with 0 development/day at
 5 C, 0.17/day at 45 C, half-rate at 22.5 C, and approximately 0.14/day at 28 C.
 The model predicts approximately 0.0144, 0.0279, and 0.1400 development/day at

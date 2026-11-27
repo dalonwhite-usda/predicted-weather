@@ -30,6 +30,19 @@ weather_products <- data.frame(
 )
 products <- rbind(summary_products, weather_products)
 
+polygon_layer <- sf::st_sf(
+  region = "Test region",
+  geometry = sf::st_sfc(sf::st_polygon(list(rbind(
+    c(-111, 30), c(-109, 30), c(-109, 32), c(-111, 32), c(-111, 30)
+  ))), crs = 4326)
+)
+case_layer <- sf::st_sf(
+  cases = 12L,
+  geometry = sf::st_sfc(sf::st_point(c(-110, 31)), crs = 4326)
+)
+polygon_file <- tempfile(fileext = ".geojson")
+sf::st_write(polygon_layer, polygon_file, quiet = TRUE)
+
 mapping_directory <- tempfile()
 map_file <- tempfile(fileext = ".html")
 create_gefs_map(
@@ -38,7 +51,11 @@ create_gefs_map(
   output_file = map_file,
   selfcontained = FALSE,
   smooth_factor = 1L,
-  mapping_layers_directory = mapping_directory
+  mapping_layers_directory = mapping_directory,
+  external_layers = list(
+    "External polygons" = polygon_file,
+    "US cases" = list(data = case_layer, popup_fields = "cases")
+  )
 )
 manifest <- utils::read.csv(
   file.path(mapping_directory, "mapping_layers_manifest.csv"),
@@ -50,7 +67,10 @@ stopifnot(
   setequal(manifest$variable, summary_variables),
   all(manifest$statistic %in% c("median", "p10", "p90")),
   !any(grepl("temperature|precipitation", manifest$variable)),
-  all(file.exists(file.path(mapping_directory, manifest$file)))
+  all(file.exists(file.path(mapping_directory, manifest$file))),
+  grepl("External polygons", paste(readLines(map_file), collapse = ""), fixed = TRUE),
+  grepl("US cases", paste(readLines(map_file), collapse = ""), fixed = TRUE),
+  grepl("cases", paste(readLines(map_file), collapse = ""), fixed = TRUE)
 )
 
 cat("Mapping-layer export includes summaries only\n")
