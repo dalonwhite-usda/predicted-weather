@@ -740,7 +740,8 @@ create_gefs_map <- function(
     external_layers = NULL) {
   # Select the median and threshold layers plus survival uncertainty bounds.
   .require_gefs_packages(c(
-    "terra", "leaflet", "htmlwidgets", "rnaturalearth", "rnaturalearthdata"
+    "terra", "leaflet", "htmlwidgets", "rnaturalearth", "rnaturalearthdata",
+    "maps"
   ))
   forecast_day <- as.Date(forecast_day)
   if (length(smooth_factor) != 1L || !is.numeric(smooth_factor) ||
@@ -749,7 +750,6 @@ create_gefs_map <- function(
     stop("`smooth_factor` must be a positive integer.", call. = FALSE)
   }
   smooth_factor <- as.integer(smooth_factor)
-  us_boundary <- .us_boundary_sf()
   selected <- products[
     products$forecast_day == forecast_day &
       (products$statistic %in% c("median", "circular_mean") |
@@ -796,9 +796,7 @@ create_gefs_map <- function(
     } else {
       paste0("Median: ", label)
     }
-    raster <- .mask_raster_to_us(
-      terra::rast(selected$file[index]), boundary = us_boundary
-    )
+    raster <- terra::rast(selected$file[index])
     if (is_cumulative_development) {
       raster <- terra::clamp(raster, lower = 0, upper = 1, values = TRUE)
     }
@@ -862,6 +860,11 @@ create_gefs_map <- function(
   }
   external <- .add_external_gefs_layers(map, external_layers, groups)
   map <- external$map
+  state_borders <- .us_state_borders()
+  map <- leaflet::addPolylines(
+    map, lng = state_borders$x, lat = state_borders$y, color = "#4d5156",
+    weight = 1, opacity = 0.8, options = leaflet::pathOptions(interactive = FALSE)
+  )
   overlay_groups <- c(groups, external$groups)
   map <- leaflet::addLayersControl(
     map, baseGroups = "Basemap", overlayGroups = overlay_groups,

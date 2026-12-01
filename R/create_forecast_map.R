@@ -224,6 +224,7 @@ create_forecast_map <- function(
 
   required_packages <- c(
     "sf", "leaflet", "htmlwidgets", "rnaturalearth", "rnaturalearthdata",
+    "maps",
     if (!is.null(gefs_products)) "terra"
   )
   unavailable <- required_packages[
@@ -234,10 +235,6 @@ create_forecast_map <- function(
   }
 
   forecast_layers <- lapply(kmz_files, .read_spatial_layers)
-  us_boundary <- .us_boundary_sf()
-  forecast_layers <- lapply(forecast_layers, function(layers) {
-    lapply(layers, .clip_sf_to_us, boundary = us_boundary)
-  })
   empty_forecasts <- names(forecast_layers)[!lengths(forecast_layers)]
   if (length(empty_forecasts)) {
     stop("No spatial features found in: ", paste(empty_forecasts, collapse = ", "),
@@ -276,12 +273,9 @@ create_forecast_map <- function(
       stop("No spatial features found in the dispersal polygon.", call. = FALSE)
     }
     for (layer in polygon_layers) {
-      clipped_layer <- .clip_sf_to_us(layer)
-      if (nrow(clipped_layer)) {
-        map <- .add_spatial_layer(
-          map, clipped_layer, "Dispersal polygon", "#7b3294", TRUE
-        )
-      }
+      map <- .add_spatial_layer(
+        map, layer, "Dispersal polygon", "#7b3294", TRUE
+      )
     }
     overlay_groups <- c(overlay_groups, "Dispersal polygon")
   }
@@ -347,6 +341,11 @@ create_forecast_map <- function(
     overlay_groups <- c(overlay_groups, gefs_groups)
   }
 
+  state_borders <- .us_state_borders()
+  map <- leaflet::addPolylines(
+    map, lng = state_borders$x, lat = state_borders$y, color = "#4d5156",
+    weight = 1, opacity = 0.8, options = leaflet::pathOptions(interactive = FALSE)
+  )
   map <- leaflet::addLayersControl(
     map,
     baseGroups = "Basemap",

@@ -30,7 +30,8 @@ Install R and the required packages:
 
 ```r
 install.packages(c(
-  "sf", "leaflet", "htmlwidgets", "rnaturalearth", "rnaturalearthdata"
+  "sf", "leaflet", "htmlwidgets", "rnaturalearth", "rnaturalearthdata",
+  "maps"
 ))
 ```
 
@@ -67,11 +68,11 @@ are shown initially; the other forecasts remain available in the control.
 Forecast features are shaded by above/below-normal category and probability,
 and hovering shows the feature label from the CPC file. If you have a dispersal
 polygon, add `dispersal_polygon = "path/to/polygon.geojson"` to the function call.
-All CPC vector forecasts, dispersal features, and GEFS raster overlays are
-clipped to the United States boundary from the Natural Earth country dataset.
-The boundary data are bundled in the installed Natural Earth data package; map
-rendering does not download boundary files. Puerto Rico, Alaska, and Hawaii are
-included where present in that national boundary dataset.
+CPC vector forecasts, dispersal features, and GEFS raster overlays retain their
+full source extent; US state borders are drawn over the map for geographic
+reference. State outlines come from the locally installed `maps` package and
+include the contiguous 48 states and DC; this dataset does not include Alaska,
+Hawaii, or Puerto Rico. Map rendering does not download boundary files.
 
 The names on the left side of `forecast_files` are the layer keys; the
 paths on the right side are the downloaded filenames. They do not need to match.
@@ -97,7 +98,7 @@ Install the additional raster and plotting packages:
 
 ```r
 install.packages(c(
-  "terra", "ggplot2", "rnaturalearth", "rnaturalearthdata"
+  "terra", "ggplot2", "rnaturalearth", "rnaturalearthdata", "maps"
 ))
 ```
 
