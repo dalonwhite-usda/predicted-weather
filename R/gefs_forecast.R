@@ -1,6 +1,7 @@
 source("R/adult_survival.R", local = TRUE)
 source("R/pupae_development.R", local = TRUE)
 source("R/us_boundary.R", local = TRUE)
+source("R/gefs_external_layer_styles.R", local = TRUE)
 
 gefs_default_bounds <- c(west = -118, east = -93, south = 23, north = 35)
 
@@ -667,6 +668,14 @@ process_gefs_forecast <- function(
       options$color, colors[(index - 1L) %% length(colors) + 1L]
     )
     fill_color <- .gefs_or_default(options$fill_color, color)
+    style <- NULL
+    if (!is.null(options$style)) {
+      style <- .gefs_style_external_layer(
+        sf::st_drop_geometry(layer_data), options$style
+      )
+      color <- style$color
+      fill_color <- style$fill_color
+    }
     popup_fields <- .gefs_or_default(
       options$popup_fields, names(sf::st_drop_geometry(layer_data))
     )
@@ -711,6 +720,13 @@ process_gefs_forecast <- function(
       stop("External layer '", layer_name,
            "' must contain one geometry family: points, lines, or polygons.",
            call. = FALSE)
+    }
+    if (!is.null(style)) {
+      map <- leaflet::addLegend(
+        map, colors = style$legend$colors, labels = style$legend$labels,
+        title = style$legend$title, position = style$legend$position,
+        group = layer_name, opacity = 0.9
+      )
     }
     if (!isTRUE(.gefs_or_default(options$show, FALSE))) {
       hidden_groups <- c(hidden_groups, layer_name)

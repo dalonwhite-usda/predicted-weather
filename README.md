@@ -160,14 +160,28 @@ by `sf` (for example GeoJSON, GeoPackage, shapefile, KML, or KMZ). Layer names
 become the map controls; points, lines, and polygons are rendered automatically.
 For per-layer settings, use a list with `data` and optional `color`,
 `fill_color`, `fill_opacity`, `weight`, `opacity`, `radius`, `popup_fields`,
-and `show` (false by default). For example:
+`show` (false by default), and `style`. The `date_groups` style assigns a
+color to each feature according to its age. Its `breaks_days`, `labels`, and
+`colors` vectors define the groups; `reference_date` defaults to the current
+date, while `missing_color` controls features without a date. Keep the date
+styling logic in `R/gefs_external_layer_styles.R`; the map renderer only
+dispatches the selected style type and applies its result. For example:
 
 ```r
 external_layers <- list(
   "Dispersal polygons" = "data/external/dispersal.geojson",
   "US cases" = list(
     data = "data/external/us_cases.gpkg",
-    popup_fields = c("date", "cases")
+    popup_fields = c("Date", "Status"),
+    style = list(
+      type = "date_groups",
+      field = "Date",
+      reference_date = Sys.Date(),
+      breaks_days = c(14, 63),
+      labels = c("0-14 days", "15-63 days", "Older than 63 days"),
+      colors = c("#b22222", "#ff0000", "#b3b3b3"),
+      title = "Case age"
+    )
   ),
   "Mexico cases" = list(
     data = "data/external/mexico_cases.geojson",

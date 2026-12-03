@@ -38,7 +38,39 @@ polygon_layer <- sf::st_sf(
 )
 case_layer <- sf::st_sf(
   cases = 12L,
-  geometry = sf::st_sfc(sf::st_point(c(-110, 31)), crs = 4326)
+  Date = as.Date(c("2026-11-25", "2026-11-10", "2026-09-22", NA)),
+  geometry = sf::st_sfc(
+    sf::st_point(c(-110, 31)), sf::st_point(c(-109, 31)),
+    sf::st_point(c(-108, 31)), sf::st_point(c(-107, 31)), crs = 4326
+  )
+)
+case_style <- .gefs_style_external_dates(
+  sf::st_drop_geometry(case_layer),
+  list(
+    field = "Date", reference_date = as.Date("2026-11-25"),
+    breaks_days = c(14, 63),
+    labels = c("0-14 days", "15-63 days", "Older than 63 days"),
+    colors = c("#b22222", "#ff0000", "#b3b3b3")
+  )
+)
+boundary_style <- .gefs_style_external_dates(
+  data.frame(Date = as.Date(c(
+    "2026-11-25", "2026-11-11", "2026-11-10", "2026-09-23", "2026-09-22"
+  ))),
+  list(
+    field = "Date", reference_date = as.Date("2026-11-25"),
+    breaks_days = c(14, 63),
+    labels = c("0-14 days", "15-63 days", "Older than 63 days"),
+    colors = c("#b22222", "#ff0000", "#b3b3b3")
+  )
+)
+stopifnot(
+  identical(case_style$color, c("#b22222", "#ff0000", "#b3b3b3", "#808080")),
+  identical(case_style$fill_color, case_style$color),
+  identical(boundary_style$color,
+            c("#b22222", "#b22222", "#ff0000", "#ff0000", "#b3b3b3")),
+  identical(case_style$legend$labels,
+            c("0-14 days", "15-63 days", "Older than 63 days", "Date unavailable"))
 )
 polygon_file <- tempfile(fileext = ".geojson")
 sf::st_write(polygon_layer, polygon_file, quiet = TRUE)
@@ -54,7 +86,15 @@ create_gefs_map(
   mapping_layers_directory = mapping_directory,
   external_layers = list(
     "External polygons" = polygon_file,
-    "US cases" = list(data = case_layer, popup_fields = "cases")
+    "US cases" = list(
+      data = case_layer, popup_fields = c("cases", "Date"),
+      style = list(
+        type = "date_groups", field = "Date",
+        reference_date = as.Date("2026-11-25"), breaks_days = c(14, 63),
+        labels = c("0-14 days", "15-63 days", "Older than 63 days"),
+        colors = c("#b22222", "#ff0000", "#b3b3b3")
+      )
+    )
   )
 )
 manifest <- utils::read.csv(
@@ -70,6 +110,7 @@ stopifnot(
   all(file.exists(file.path(mapping_directory, manifest$file))),
   grepl("External polygons", paste(readLines(map_file), collapse = ""), fixed = TRUE),
   grepl("US cases", paste(readLines(map_file), collapse = ""), fixed = TRUE),
+  grepl("Older than 63 days", paste(readLines(map_file), collapse = ""), fixed = TRUE),
   grepl("cases", paste(readLines(map_file), collapse = ""), fixed = TRUE)
 )
 
