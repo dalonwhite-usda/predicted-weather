@@ -114,4 +114,31 @@ stopifnot(
   grepl("cases", paste(readLines(map_file), collapse = ""), fixed = TRUE)
 )
 
+cached_data_directory <- tempfile()
+cached_products_directory <- file.path(
+  cached_data_directory, "20261125_00z", "products"
+)
+dir.create(cached_products_directory, recursive = TRUE)
+products$file <- normalizePath(raster_file, winslash = "/")
+utils::write.csv(
+  products,
+  file.path(cached_products_directory, "product_manifest.csv"),
+  row.names = FALSE
+)
+cached_output_directory <- tempfile()
+cached_maps <- create_gefs_maps_from_products(
+  date = as.Date("2026-11-25"), cycle = 0L,
+  data_directory = cached_data_directory,
+  output_directory = cached_output_directory,
+  smooth_factor = 1L,
+  external_layers = list("US cases" = case_layer)
+)
+stopifnot(
+  length(cached_maps$daily_maps) == 1L,
+  file.exists(cached_maps$daily_maps),
+  file.exists(cached_maps$first_map),
+  grepl("US cases", paste(readLines(cached_maps$first_map), collapse = ""),
+        fixed = TRUE)
+)
+
 cat("Mapping-layer export includes summaries only\n")

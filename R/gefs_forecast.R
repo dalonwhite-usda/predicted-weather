@@ -1002,6 +1002,77 @@ create_gefs_point_charts <- function(
   invisible(chart_data)
 }
 
+#' Rebuild GEFS maps from already processed forecast products
+#'
+#' @param date Model initialization date.
+#' @param cycle Model cycle hour.
+#' @param data_directory Directory containing cached GEFS products.
+#' @param output_directory Visualization output directory.
+#' @param smooth_factor Integer upsampling factor used for continuous map layers.
+#' @param external_layers Optional named list of vector layers to add to each map.
+#' @return A list of paths to the timestamped daily and first-day maps.
+create_gefs_maps_from_products <- function(
+    date = as.Date(format(Sys.time(), tz = "UTC")),
+    cycle = 0L,
+    data_directory = "data/gefs",
+    output_directory = "output/gefs",
+    smooth_factor = 4L,
+    external_layers = NULL) {
+  date <- as.Date(date)
+  if (length(date) != 1L || is.na(date) || length(cycle) != 1L ||
+      !cycle %in% c(0L, 6L, 12L, 18L)) {
+    stop("Provide a valid date and a cycle of 0, 6, 12, or 18.", call. = FALSE)
+  }
+  run <- sprintf("%s_%02dz", format(date, "%Y%m%d"), cycle)
+  manifest_file <- file.path(
+    data_directory, run, "products", "product_manifest.csv"
+  )
+  if (!file.exists(manifest_file)) {
+    stop("Processed GEFS product manifest not found: ", manifest_file,
+         call. = FALSE)
+  }
+  products <- utils::read.csv(manifest_file, stringsAsFactors = FALSE)
+  required_columns <- c("forecast_day", "variable", "statistic", "members", "file")
+  if (!all(required_columns %in% names(products))) {
+    stop("The GEFS product manifest is missing required columns.", call. = FALSE)
+  }
+  products$forecast_day <- as.Date(products$forecast_day)
+  if (!nrow(products) || anyNA(products$forecast_day) ||
+      !all(file.exists(products$file))) {
+    stop("The GEFS product manifest is empty or references missing products.",
+         call. = FALSE)
+  }
+
+  base_stamp <- format(Sys.time(), "%Y%m%d_%H%M%S")
+  run_stamp <- base_stamp
+  suffix <- 1L
+  while (file.exists(file.path(
+    output_directory, paste0("forecast_map_", run_stamp, ".html")
+  )) || dir.exists(file.path(output_directory, "daily_maps", run_stamp))) {
+    run_stamp <- paste0(base_stamp, "_", suffix)
+    suffix <- suffix + 1L
+  }
+  map_directory <- file.path(output_directory, "daily_maps", run_stamp)
+  daily_maps <- character()
+  for (forecast_day in sort(unique(products$forecast_day))) {
+    output_file <- file.path(map_directory, paste0(forecast_day, ".html"))
+    create_gefs_map(
+      products, forecast_day = forecast_day, output_file = output_file,
+      smooth_factor = smooth_factor, external_layers = external_layers
+    )
+    daily_maps <- c(daily_maps, output_file)
+  }
+  first_map <- file.path(
+    output_directory, paste0("forecast_map_", run_stamp, ".html")
+  )
+  create_gefs_map(
+    products, forecast_day = sort(unique(products$forecast_day))[1L],
+    output_file = first_map, smooth_factor = smooth_factor,
+    external_layers = external_layers
+  )
+  invisible(list(daily_maps = daily_maps, first_map = first_map))
+}
+
 #' Download, process, and visualize the operational GEFS release
 #'
 #' @param date Model initialization date.

@@ -108,6 +108,20 @@ Run the latest 00Z release from the repository root:
 Rscript R/run_gefs_release.R
 ```
 
+To update map layers from the latest spatial files without downloading or
+reprocessing GEFS, run the map-only script:
+
+```powershell
+Rscript R/run_gefs_map_update_only.R
+```
+
+It reads the existing `data/gefs/<run>/products/product_manifest.csv` and
+rebuilds timestamped daily maps plus the top-level first-day map. The selected
+run must already have processed products in the local cache. Set `GEFS_DATE`
+and `GEFS_CYCLE` as above to choose a different cached run. Update the external
+layer paths in `R/run_gefs_map_update_only.R` when the `latest_spatial_files`
+files change.
+
 To reproduce a particular model run, set the initialization date and cycle:
 
 ```powershell
